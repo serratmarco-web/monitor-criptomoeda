@@ -10,6 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ETH Monitor">
 <title>ETH Monitor</title>
+<script>try { const t = localStorage.getItem('eth_theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t; } catch {}</script>
 <link rel="apple-touch-icon" href="data:image/png;base64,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">
 <link rel="manifest" href="./manifest.json">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -332,6 +333,7 @@
     <span class="status-pill" id="status-pill" role="status"><span class="status-dot"></span><span id="status-text">Conectando…</span></span>
     <div class="spacer"></div>
     <button class="icon-btn text" id="install-btn" hidden>Instalar</button>
+    <button type="button" class="icon-btn" id="theme-btn"></button>
     <button class="icon-btn" id="settings-btn" aria-label="Configurações">⚙︎</button>
   </div>
 </header>
@@ -1369,6 +1371,28 @@ selectPeriod = async function (p) {
 // Histórico acompanha a lista de alertas
 const listBase = renderAlerts;
 renderAlerts = function () { listBase(); recordHistory(); renderLog(); };
+
+// ═══════════════ Tema ═══════════════
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => (document.documentElement.dataset.theme || (darkQuery.matches ? 'dark' : 'light')) === 'dark';
+const SVG = d => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const SUN = SVG('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>');
+const MOON = SVG('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>');
+function renderTheme() {
+  const dark = isDark(), label = dark ? 'Mudar para tema claro' : 'Mudar para tema escuro';
+  const b = $('theme-btn'); // o ícone mostra o tema para o qual o toque leva
+  b.innerHTML = dark ? SUN : MOON; b.title = label; b.setAttribute('aria-label', label);
+  document.querySelectorAll('meta[name="theme-color"]').forEach(m => m.content = dark ? '#111110' : '#f6f6f4');
+  drawChart();
+}
+$('theme-btn').addEventListener('click', () => {
+  const next = isDark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('eth_theme', next); } catch {}
+  renderTheme();
+});
+darkQuery.addEventListener('change', renderTheme); // sem escolha salva, segue o celular
+renderTheme();
 
 // ═══════════════ Init ═══════════════
 if (demo) seedDemoAlerts();
