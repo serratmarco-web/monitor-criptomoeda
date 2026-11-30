@@ -314,11 +314,13 @@
   #sync.pending { color: var(--bad-text); }
   .log-item { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
   .log-item:last-child { border-bottom: none; }
+  /* visual de 34px, área de toque de 44px; a margem negativa mantém a altura do título */
   .btn.btn-new {
-    width: 48px; height: 48px; padding: 0; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
-    background: var(--accent-soft); color: var(--accent); border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    position: relative; width: 34px; height: 34px; min-height: 0; margin: -5px 0; padding: 0; flex-shrink: 0;
+    display: grid; place-items: center; border-radius: 10px; background: var(--accent-soft); color: var(--accent);
   }
-  .btn.btn-new:hover, .btn.btn-new:active { background: var(--accent); color: #fff; }
+  .btn.btn-new::after { content: ''; position: absolute; inset: -5px; }
+  .btn.btn-new:active { background: var(--accent); color: #fff; }
 </style>
 </head>
 <body>
@@ -401,7 +403,7 @@
       <div class="alerts-head">
         <h2 id="alerts-title">Alertas</h2>
         <button class="btn btn-primary btn-new" id="new-alert-btn" aria-label="Novo alerta" title="Novo alerta">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 8-5.65M6 9c0 6-2.5 7-2.5 8h15c0-1-2.5-2-2.5-8"/><path d="M9.5 20.5a2.7 2.7 0 0 0 3 0M18 3v6M15 6h6"/></svg>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 8-5.65M6 9c0 6-2.5 7-2.5 8h15c0-1-2.5-2-2.5-8"/><path d="M9.5 20.5a2.7 2.7 0 0 0 3 0M18 3v6M15 6h6"/></svg>
         </button>
       </div>
       <div class="alerts-counts" id="alerts-counts">—</div>
