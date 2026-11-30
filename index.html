@@ -193,8 +193,7 @@
   #tooltip .tt-t { color: var(--muted); font-size: 11px; }
 
   /* ── Alerts ── */
-  .alerts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
-  .alerts-counts { font-size: 12.5px; color: var(--text-2); margin-bottom: 14px; }
+  .alerts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
   .alert-list { display: grid; gap: 10px; }
   .alert {
     border: 1px solid var(--border); border-radius: 12px; padding: 13px 14px; background: var(--surface);
@@ -406,7 +405,6 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 8-5.65M6 9c0 6-2.5 7-2.5 8h15c0-1-2.5-2-2.5-8"/><path d="M9.5 20.5a2.7 2.7 0 0 0 3 0M18 3v6M15 6h6"/></svg>
         </button>
       </div>
-      <div class="alerts-counts" id="alerts-counts">—</div>
       <div id="sync" role="status" hidden></div>
       <div class="alert-list" id="alert-list"></div>
     </section>
@@ -936,11 +934,6 @@ function rangeView(v) {
 
 function renderAlerts() {
   const views = [...alerts.map(alertView), ...variations.map(rangeView)].sort((a, b) => a.sortKey - b.sortKey);
-  const active = alerts.filter(a => !a.triggered).length + variations.filter(v => !v.triggered).length;
-  const done = alerts.length + variations.length - active;
-  document.getElementById('alerts-counts').textContent = views.length
-    ? `${active} ativo${active === 1 ? '' : 's'} · ${done} disparado${done === 1 ? '' : 's'} · ordenados pelo mais próximo`
-    : 'Nenhum alerta ainda';
   document.getElementById('alert-list').innerHTML = views.length ? views.map(v => v.html).join('') :
     `<div class="empty"><strong>Sem alertas configurados</strong>Crie um alerta de preço alvo ou de oscilação para ser avisado automaticamente.</div>`;
 }
