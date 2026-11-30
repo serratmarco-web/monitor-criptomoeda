@@ -42,15 +42,18 @@ function dropDead(clientId) {
   console.log(`[-] Inscrição expirada removida: ${clientId}`);
 }
 
+// Se a leitura do Redis falhar, lança erro: começar vazio faria a próxima gravação apagar os cadastros
 async function loadSubscribers() {
+  if (REDIS_URL) {
+    const r = await fetch(`${REDIS_URL}/get/${REDIS_KEY}`, { headers: { Authorization: `Bearer ${REDIS_TOKEN}` } });
+    if (!r.ok) throw new Error('Redis HTTP ' + r.status);
+    const body = await r.json();
+    if (body.error || !('result' in body)) throw new Error(body.error || 'resposta inválida do Redis');
+    const data = body.result ? JSON.parse(body.result) : {};
+    console.log(`[DB] Carregados ${Object.keys(data).length} subscribers do Redis`);
+    return data;
+  }
   try {
-    if (REDIS_URL) {
-      const r = await fetch(`${REDIS_URL}/get/${REDIS_KEY}`, { headers: { Authorization: `Bearer ${REDIS_TOKEN}` } });
-      const j = await r.json();
-      const data = j.result ? JSON.parse(j.result) : {};
-      console.log(`[DB] Carregados ${Object.keys(data).length} subscribers do Redis`);
-      return data;
-    }
     if (fs.existsSync(DB_FILE)) {
       const data = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
       console.log(`[DB] Carregados ${Object.keys(data).length} subscribers do disco`);
@@ -61,6 +64,8 @@ async function loadSubscribers() {
   }
   return {};
 }
+
+let dbReady = false;
 
 function saveSubscribers() {
   try {
@@ -73,7 +78,8 @@ function saveSubscribers() {
       method: 'POST',
       headers: { Authorization: `Bearer ${REDIS_TOKEN}` },
       body: JSON.stringify(subscribers)
-    }).catch(e => console.error('[DB] Erro ao salvar no Redis:', e.message));
+    }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); })
+      .catch(e => console.error('[DB] Erro ao salvar no Redis:', e.message));
   }
 }
 
@@ -83,13 +89,19 @@ function mergeTriggered(incoming = [], previous = []) {
   return incoming.map(item => {
     const old = previous.find(p => p.id === item.id);
     if (old && old.triggered && !item.triggered) {
-      return { ...item, triggered: true, triggeredDir: old.triggeredDir ?? item.triggeredDir, triggeredPrice: old.triggeredPrice ?? item.triggeredPrice };
+      return { ...item, triggered: true, triggeredAt: old.triggeredAt ?? item.triggeredAt,
+        triggeredDir: old.triggeredDir ?? item.triggeredDir, triggeredPrice: old.triggeredPrice ?? item.triggeredPrice };
     }
     return item;
   });
 }
 
 // ── Routes ───────────────────────────────────────────────────
+// Enquanto o banco não carregar, nada que dependa dele é atendido
+app.use((req, res, next) => {
+  if (dbReady || req.path === '/' || req.path === '/vapid-public-key') return next();
+  res.status(503).json({ error: 'Servidor iniciando, tente novamente em instantes' });
+});
 
 app.get('/', (req, res) => res.json({
   status: 'ok',
@@ -189,7 +201,7 @@ async function fetchETHPrice() {
 
 async function sendPush(subscription, payload) {
   // urgency high ajuda o Android a entregar com o aparelho em repouso
-  await webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 3600, urgency: 'high' });
+  await webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 86400, urgency: 'high' });
 }
 
 // Marca como disparado no objeto atual do cliente (o array pode ter sido
@@ -203,7 +215,7 @@ const isGone = e => e.statusCode === 404 || e.statusCode === 410;
 
 let checking = false;
 async function checkAndNotify() {
-  if (checking) return;
+  if (checking || !dbReady) return;
   checking = true;
   try {
     lastCheckAt = Date.now();
@@ -229,15 +241,16 @@ async function checkAndNotify() {
         const dirLabel = alert.direction === 'above' ? 'acima de' : 'abaixo de';
         const payload  = {
           title: `🚨 ETH ${alert.direction === 'above' ? '📈' : '📉'} ${alert.name || 'Alerta atingido!'}`,
-          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} — ${dirLabel} R$ ${alert.price.toLocaleString('pt-BR')}`,
+          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — ${dirLabel} R$ ${alert.price.toLocaleString('pt-BR')}`,
           kind: 'alert', id: alert.id, tag: 'alert-' + alert.id,
-          price, alertPrice: alert.price, direction: alert.direction, timestamp: Date.now()
+          price, alertPrice: alert.price, direction: alert.direction, timestamp: lastCheckAt
         };
 
         try {
           await sendPush(data.subscription, payload);
-          alert.triggered = true;
-          markTriggered(clientId, 'alerts', alert.id);
+          const extra = { triggeredAt: lastCheckAt, triggeredPrice: price };
+          Object.assign(alert, { triggered: true }, extra);
+          markTriggered(clientId, 'alerts', alert.id, extra);
           console.log(`[PUSH] Alerta simples → ${clientId}: ETH R$ ${price}`);
           saveSubscribers();
         } catch (e) {
@@ -264,14 +277,14 @@ async function checkAndNotify() {
         const limit   = hitUp ? high : low;
         const payload = {
           title: `🚨 ETH ${dirIcon} ${v.name || 'Faixa rompida!'}`,
-          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} — saiu ${dir} da faixa (limite: R$ ${limit.toLocaleString('pt-BR')})`,
+          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — saiu ${dir} da faixa (limite: R$ ${limit.toLocaleString('pt-BR')})`,
           kind: 'variation', id: v.id, tag: 'var-' + v.id,
-          price, basePrice: v.basePrice, amount: v.amount, direction: hitUp ? 'above' : 'below', timestamp: Date.now()
+          price, basePrice: v.basePrice, amount: v.amount, direction: hitUp ? 'above' : 'below', timestamp: lastCheckAt
         };
 
         try {
           await sendPush(data.subscription, payload);
-          const extra = { triggeredDir: hitUp ? 'above' : 'below', triggeredPrice: price };
+          const extra = { triggeredAt: lastCheckAt, triggeredDir: hitUp ? 'above' : 'below', triggeredPrice: price };
           Object.assign(v, { triggered: true }, extra);
           markTriggered(clientId, 'variations', v.id, extra);
           console.log(`[PUSH] Variação → ${clientId}: ETH R$ ${price} rompeu faixa ±${v.amount}`);
@@ -320,11 +333,21 @@ if (RENDER_URL) {
 }
 
 // ── Start ────────────────────────────────────────────────────
+async function initDB() {
+  try {
+    Object.assign(subscribers, await loadSubscribers());
+    dbReady = true;
+    checkAndNotify();
+  } catch (e) {
+    console.error('[DB] Falha ao carregar, nova tentativa em 15 s:', e.message);
+    setTimeout(initDB, 15000);
+  }
+}
+
 (async () => {
-  Object.assign(subscribers, await loadSubscribers());
+  initDB();
   // Verifica preço a cada 2 minutos
   setInterval(checkAndNotify, 2 * 60 * 1000);
-  checkAndNotify();
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => console.log(`ETH Monitor backend rodando na porta ${PORT}`));
 })();

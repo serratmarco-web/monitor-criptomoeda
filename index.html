@@ -108,7 +108,7 @@
   .page { max-width: 1120px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
   @media (min-width: 900px) {
     .page { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; }
-    .col-right { position: sticky; top: 76px; }
+    
   }
   .col { display: grid; gap: 16px; min-width: 0; }
   .card {
@@ -282,6 +282,38 @@
   #toast button { background: none; border: none; color: var(--bg); font-weight: 700; padding: 6px 10px; text-decoration: underline; }
 
   .footer { max-width: 1120px; margin: 4px auto 0; padding: 0 16px; font-size: 11.5px; color: var(--muted); text-align: center; }
+
+  .price-up { animation: glowUp .9s ease-out; }
+  .price-down { animation: glowDown .9s ease-out; }
+  @keyframes glowUp { 25% { color: var(--good-text); text-shadow: 0 0 18px var(--good); } }
+  @keyframes glowDown { 25% { color: var(--bad-text); text-shadow: 0 0 18px var(--bad); } }
+  .progress > span { transition: width .8s cubic-bezier(.2,.8,.2,1); }
+  .alert.enter, .log-item.enter { animation: enter .45s ease-out; }
+  @keyframes enter { from { opacity: 0; transform: translateY(12px); } }
+  .alert.flash { animation: flash 1.8s ease-out; }
+  @keyframes flash { 0% { transform: scale(.97); } 15% { transform: scale(1.02); box-shadow: 0 0 0 4px var(--accent); } 100% { box-shadow: 0 0 0 14px transparent; } }
+  #pulse { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; pointer-events: none; display: none; }
+  #pulse::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--accent); animation: pulse 1.8s ease-out infinite; }
+  @keyframes pulse { from { transform: scale(1); opacity: .9; } to { transform: scale(3); opacity: 0; } }
+  button { transition: transform .12s, background-color .2s, color .2s; }
+  button:active:not(:disabled) { transform: scale(.95); }
+  dialog[open] { animation: sheet .32s cubic-bezier(.2,.8,.2,1); }
+  dialog[open]::backdrop { animation: fade .32s; }
+  @keyframes sheet { from { opacity: 0; transform: translateY(60px); } }
+  @keyframes fade { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after, dialog::backdrop { animation: none !important; transition: none !important; }
+  }
+
+  [hidden] { display: none !important; }
+  .col-right { align-self: start; }
+  #pos-inline { margin-top: 14px; }
+  #pos-inline summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent); min-height: 40px; display: flex; align-items: center; }
+  #pos-inline .row label { display: block; }
+  #sync { font-size: 12.5px; color: var(--good-text); margin-bottom: 12px; }
+  #sync.pending { color: var(--bad-text); }
+  .log-item { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .log-item:last-child { border-bottom: none; }
 </style>
 </head>
 <body>
@@ -316,7 +348,18 @@
         <span aria-hidden="true">·</span>
         <span id="price-updated">—</span>
       </div>
-      <div class="summary" id="summary">Carregando resumo…</div>
+      <div id="pos-inline">
+        <div class="eyebrow" style="margin-bottom:6px">Minha posição</div>
+        <div class="preview" id="p-out">—</div>
+        <details>
+          <summary>Editar quantidade e preço médio</summary>
+          <div class="row">
+            <label class="help">Quantidade (ETH)<input class="input" id="p-qty" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+            <label class="help">Preço médio (R$)<input class="input" id="p-avg" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+          </div>
+          <div class="help">Salvo somente neste aparelho.</div>
+        </details>
+      </div>
     </section>
 
     <!-- Performance -->
@@ -355,7 +398,12 @@
         <button class="btn btn-primary" id="new-alert-btn">+ Novo alerta</button>
       </div>
       <div class="alerts-counts" id="alerts-counts">—</div>
+      <div id="sync" role="status" hidden></div>
       <div class="alert-list" id="alert-list"></div>
+    </section>
+    <section class="card" aria-labelledby="log-title">
+      <h2 id="log-title">Histórico de disparos</h2>
+      <div id="log" style="margin-top:8px"></div>
     </section>
   </div>
 </main>
@@ -457,7 +505,6 @@
 
 <script>
 // ═══════════════ Config ═══════════════
-const VAPID_PUBLIC = 'BJrxmGfucm9YOfhnAsz43tRvqHDOwQ4Af5enWXnVWUkeoMzxFeMcGlSnvuEJAvdLPYo89N3I9roWqxXHXG3xh6U';
 const SERVER_URL   = localStorage.getItem('eth_server_url') || 'https://monitor-criptomoeda.onrender.com';
 const CLIENT_ID    = localStorage.getItem('eth_client_id') || (() => {
   const id = 'c_' + Math.random().toString(36).slice(2) + Date.now();
@@ -576,7 +623,9 @@ async function updatePrice() {
     usd = price / 5.49; change24 = 2.37; updatedAt = Date.now();
   }
   if (price == null) return;
-  renderHero(); renderAlerts(); drawChart();
+  renderHero(); renderAlerts(); drawChart(); renderPosition();
+  // histórico: o cache de 5 min em loadPeriod limita as chamadas
+  loadPeriod(period).then(() => { renderKPIs(); drawChart(); });
   await waitState();
   checkAlerts(price);
 }
@@ -606,7 +655,7 @@ async function selectPeriod(p) {
   document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === p));
   const data = await loadPeriod(p);
   if (p !== period) return; // usuário trocou durante o carregamento
-  renderKPIs(); renderSummary(); drawChart();
+  renderKPIs(); drawChart();
 }
 
 function periodStats() {
@@ -614,6 +663,8 @@ function periodStats() {
   const d = c.data; let min = Infinity, max = -Infinity, minT, maxT;
   for (const [t, v] of d) { if (v < min) { min = v; minT = t; } if (v > max) { max = v; maxT = t; } }
   const first = d[0][1], last = price ?? d[d.length - 1][1];
+  if (last > max) { max = last; maxT = updatedAt ?? Date.now(); }
+  if (last < min) { min = last; minT = updatedAt ?? Date.now(); }
   return { min, max, minT, maxT, first, last, change: (last - first) / first * 100, amp: (max - min) / min * 100 };
 }
 
@@ -632,7 +683,7 @@ function renderHero() {
   document.getElementById('price-usd').textContent = usd ? fmtUSD(usd) : 'US$ —';
   deltaEl(document.getElementById('delta-24h'), change24, ' em 24h');
   renderStatus();
-  renderKPIs(); renderSummary();
+  renderKPIs();
 }
 
 function renderKPIs() {
@@ -663,18 +714,6 @@ function nearestActiveAlert() {
     if (!best || d < best.d) best = { d, name: v.name || 'faixa de oscilação' };
   });
   return best;
-}
-
-function renderSummary() {
-  const s = periodStats(); if (!s || price == null) return;
-  const dir = s.change > 0.05 ? 'alta' : s.change < -0.05 ? 'queda' : 'estabilidade';
-  const fromMax = (price - s.max) / s.max * 100;
-  let txt = `${PERIODS[period].long}, o ETH teve <b>${dir}${dir === 'estabilidade' ? '' : ' de ' + fmtPct(Math.abs(s.change), false)}</b>`;
-  txt += Math.abs(fromMax) < 0.3 ? ' e está <b>na máxima</b> do período.' : ` e está <b>${fmtPct(Math.abs(fromMax), false)} abaixo da máxima</b> do período.`;
-  const n = nearestActiveAlert();
-  if (n) txt += ` Alerta mais próximo: <b>${esc(n.name)}</b>, a ${fmtPct(n.d, false)} do preço atual.`;
-  else txt += ' Nenhum alerta ativo no momento.';
-  document.getElementById('summary').innerHTML = txt;
 }
 
 function renderStatus() {
@@ -711,6 +750,7 @@ function drawChart(hoverIdx = null) {
 
   const MAX = 200, step = Math.max(1, Math.floor(c.data.length / MAX));
   const pts = c.data.filter((_, i) => i % step === 0 || i === c.data.length - 1);
+  if (price != null && updatedAt > pts[pts.length - 1][0]) pts.push([updatedAt, price]);
   const vals = pts.map(p => p[1]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   const span0 = hi - lo || 1;
@@ -896,7 +936,7 @@ function renderAlerts() {
     `<div class="empty"><strong>Sem alertas configurados</strong>Crie um alerta de preço alvo ou de oscilação para ser avisado automaticamente.</div>`;
 }
 
-function renderAll() { renderStatus(); renderHero(); renderAlerts(); renderSummary(); drawChart(); }
+function renderAll() { renderStatus(); renderHero(); renderAlerts(); drawChart(); }
 
 // ═══════════════ Alerts: actions ═══════════════
 document.getElementById('alert-list').addEventListener('click', e => {
@@ -1018,7 +1058,7 @@ function notifyLocal(title, body, tag) {
   getActiveReg().then(reg => reg.showNotification(title, { body, tag, vibrate: [200, 100, 200] }))
     .catch(e => console.warn('Notificação local falhou:', e.message));
 }
-const fmtPush = n => n.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+const fmtPush = n => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function checkAlerts(p) {
   let changed = false;
@@ -1050,8 +1090,9 @@ function applyTriggered(kind, id, extra = {}) {
 }
 function applyServerState(d) {
   let ch = false;
-  (d.alerts || []).forEach(s => { if (s.triggered && applyTriggered('alert', s.id)) ch = true; });
-  (d.variations || []).forEach(s => { if (s.triggered && applyTriggered('variation', s.id, { triggeredDir: s.triggeredDir, triggeredPrice: s.triggeredPrice })) ch = true; });
+  const extra = x => Object.fromEntries(['triggeredAt', 'triggeredPrice', 'triggeredDir'].filter(k => x[k] != null).map(k => [k, x[k]]));
+  (d.alerts || []).forEach(x => { if (x.triggered && applyTriggered('alert', x.id, extra(x))) ch = true; });
+  (d.variations || []).forEach(x => { if (x.triggered && applyTriggered('variation', x.id, extra(x))) ch = true; });
   if (ch) { persistLocal(); renderAll(); }
 }
 
@@ -1070,12 +1111,25 @@ function sameKey(buf, key) {
   const cur = new Uint8Array(buf);
   return cur.length === key.length && cur.every((b, i) => b === key[i]);
 }
+// A chave pública vem do servidor: trocar o par no Render não exige editar este arquivo
+async function vapidKey() {
+  try {
+    const { key } = await fetchJSON(SERVER_URL + '/vapid-public-key', 60000);
+    if (!key) throw new Error('sem chave');
+    try { localStorage.setItem('eth_vapid', key); } catch {}
+    return b64ToUint8(key);
+  } catch (e) {
+    const saved = localStorage.getItem('eth_vapid');
+    if (saved) return b64ToUint8(saved);
+    throw new Error('servidor indisponível, tente de novo em 1 min');
+  }
+}
 async function setupPush() {
   if (!('PushManager' in window)) {
     toast('Este navegador não recebe push. No iPhone, instale o app na Tela de Início.'); return false;
   }
   try {
-    const reg = await getActiveReg(), key = b64ToUint8(VAPID_PUBLIC);
+    const reg = await getActiveReg(), key = await vapidKey();
     let sub = await reg.pushManager.getSubscription();
     if (sub && !sameKey(sub.options?.applicationServerKey, key)) { await sub.unsubscribe(); sub = null; }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
@@ -1085,22 +1139,38 @@ async function setupPush() {
   } catch (e) { console.error('setupPush falhou:', e); toast('Não foi possível ativar: ' + e.message); return false; }
 }
 async function renewPush() {
-  const reg = await getActiveReg();
+  const reg = await getActiveReg(), key = await vapidKey(); // busca a chave antes de cancelar a inscrição atual
   const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe();
-  subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToUint8(VAPID_PUBLIC) });
+  subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+}
+let syncRetry;
+function setSync(text, pending = false) {
+  const el = document.getElementById('sync');
+  el.hidden = !text; el.textContent = text; el.classList.toggle('pending', pending);
 }
 async function syncServer(retry = true) {
-  if (!SERVER_URL || !subscription || demo) return;
+  if (!SERVER_URL || demo) return;
+  if (!subscription) { setSync(alerts.length + variations.length ? 'Alertas salvos só neste aparelho. Ative as notificações.' : '', true); return; }
+  clearTimeout(syncRetry); setSync('Sincronizando…');
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60000);
   try {
     const r = await fetch(SERVER_URL + '/subscribe', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal,
       body: JSON.stringify({ subscription, clientId: CLIENT_ID, alerts, variations })
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
-    if (d.resubscribe && retry) { await renewPush(); return syncServer(false); }
+    if (d.resubscribe) {
+      if (!retry) throw new Error('inscrição recusada');
+      await renewPush(); return await syncServer(false);
+    }
     applyServerState(d);
-  } catch (e) { console.warn('syncServer falhou:', e.message); }
+    setSync('✓ Alertas sincronizados com o servidor');
+  } catch (e) {
+    console.warn('syncServer falhou:', e.message);
+    setSync('⚠︎ Pendente no servidor · nova tentativa em 30 s', true);
+    clearTimeout(syncRetry); syncRetry = setTimeout(syncServer, 30000);
+  } finally { clearTimeout(timer); }
 }
 
 async function enableNotifications() {
@@ -1136,7 +1206,8 @@ const waitState = () => Promise.race([stateReady, sleep(10000)]);
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', e => {
     const d = e.data || {}; if (d.type !== 'triggered') return;
-    const extra = d.kind === 'variation' ? { triggeredDir: d.direction, triggeredPrice: d.price } : { triggeredPrice: d.price };
+    const extra = { triggeredPrice: d.price, triggeredAt: d.timestamp || Date.now() };
+    if (d.kind === 'variation') extra.triggeredDir = d.direction;
     if (applyTriggered(d.kind, d.id, extra)) { persistLocal(); renderAll(); }
   });
 }
@@ -1186,9 +1257,115 @@ let deferredPrompt;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; $('install-btn').hidden = false; });
 $('install-btn').addEventListener('click', () => { deferredPrompt?.prompt(); deferredPrompt = null; $('install-btn').hidden = true; });
 
+// ═══════════════ Minha posição ═══════════════
+function readStore(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } }
+function writeStore(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const position = readStore('eth_position', { qty: '', avg: '' });
+$('p-qty').value = position.qty; $('p-avg').value = position.avg;
+function renderPosition() {
+  const raw = $('p-qty').value.trim();
+  // quantidade aceita ponto ou vírgula como decimal (ex.: 0.125)
+  const q = Number(raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw), m = parseBR($('p-avg').value);
+  if (!(q > 0 && m > 0)) { $('p-out').textContent = 'Informe quantidade e preço médio.'; return; }
+  if (price == null) { $('p-out').textContent = 'Aguardando o preço…'; return; }
+  const gain = (price - m) * q;
+  $('p-out').innerHTML = `Valor atual: <b>${fmtBRL(q * price)}</b><br>${gain >= 0 ? 'Lucro' : 'Prejuízo'}: <b>${fmtBRL(Math.abs(gain))}</b> (${fmtPct((price - m) / m * 100)})`;
+}
+['p-qty', 'p-avg'].forEach(id => $(id).addEventListener('input', () => {
+  writeStore('eth_position', { qty: $('p-qty').value, avg: $('p-avg').value }); renderPosition();
+}));
+
+// ═══════════════ Histórico de disparos ═══════════════
+// Permanece mesmo que o alerta seja excluído ou reativado
+let log = readStore('eth_log', []), logDrawn = null;
+function recordHistory() {
+  if (demo) return;
+  let added = false;
+  [...alerts.map(a => ['alert', a]), ...variations.map(v => ['variation', v])].forEach(([kind, x]) => {
+    const key = kind + x.id;
+    if (!x.triggered || log.some(l => l.key === key)) return;
+    log.push({ key, ts: x.triggeredAt || null, price: x.triggeredPrice || null,
+      name: x.name || (kind === 'variation' ? 'Faixa de oscilação' : 'Alerta de preço') });
+    added = true;
+  });
+  if (added) { log.sort((a, b) => (b.ts || 0) - (a.ts || 0)); log = log.slice(0, 50); writeStore('eth_log', log); }
+}
+function renderLog() {
+  const top = log[0]?.key;
+  $('log').innerHTML = log.length ? log.map(l => `<div class="log-item"><strong>${esc(l.name)}</strong><div>${l.price ? 'Disparado a ' + fmtBRL(l.price) : 'Disparado'}</div><div class="help">${l.ts ? fmtDateTime(l.ts) : 'Horário não registrado'}</div></div>`).join('') : '<p class="help">Nenhum disparo ainda.</p>';
+  if (logDrawn !== null && top && top !== logDrawn) $('log').firstElementChild.classList.add('enter');
+  logDrawn = top || '';
+}
+
+// ═══════════════ Animações ═══════════════
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Preço: contagem gradual + brilho
+const heroBase = renderHero;
+let shown = null, goal = null, raf = 0;
+renderHero = function () {
+  heroBase();
+  if (price == null) return;
+  const el = $('price');
+  if (shown == null || calm.matches) { cancelAnimationFrame(raf); shown = goal = price; el.textContent = fmtBRL(price); return; }
+  if (price !== goal) {
+    cancelAnimationFrame(raf);
+    const from = shown, to = goal = price, t0 = performance.now();
+    el.classList.remove('price-up', 'price-down'); void el.offsetWidth;
+    el.classList.add(to > from ? 'price-up' : 'price-down');
+    const step = now => {
+      const k = Math.min(1, (now - t0) / 700);
+      shown = from + (to - from) * (1 - Math.pow(1 - k, 3));
+      el.textContent = fmtBRL(shown);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+  el.textContent = fmtBRL(shown);
+};
+
+// Alertas: barra avança do valor anterior, entrada e destaque no disparo
+const alertsBase = renderAlerts;
+let seen = null;
+renderAlerts = function () {
+  alertsBase();
+  const next = new Map();
+  document.querySelectorAll('#alert-list .alert').forEach(card => {
+    const btn = card.querySelector('[data-id]'), key = btn.dataset.kind + btn.dataset.id;
+    const bar = card.querySelector('.progress > span'), width = bar.style.width, done = card.classList.contains('done');
+    const old = seen?.get(key);
+    if (seen && !old) card.classList.add('enter');
+    if (old && done && !old.done) card.classList.add('flash');
+    if (old && !done) { bar.style.width = old.width; void bar.offsetWidth; bar.style.width = width; }
+    next.set(key, { width, done });
+  });
+  seen = next;
+};
+
+// Gráfico: desenho ao trocar o período + ponto pulsando
+const dot = document.createElement('div');
+dot.id = 'pulse'; $('chart-wrap').appendChild(dot);
+const chartBase = drawChart;
+drawChart = function (i = null) {
+  chartBase(i);
+  if (!chart) return;
+  const k = chart.vals.length - 1;
+  dot.style.display = 'block';
+  dot.style.left = chart.X(k) + 'px'; dot.style.top = chart.Y(chart.vals[k]) + 'px';
+};
+const periodBase = selectPeriod;
+selectPeriod = async function (p) {
+  await periodBase(p);
+  if (p === period && !calm.matches) canvas.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], { duration: 900, easing: 'ease-out' });
+};
+
+// Histórico acompanha a lista de alertas
+const listBase = renderAlerts;
+renderAlerts = function () { listBase(); recordHistory(); renderLog(); };
+
 // ═══════════════ Init ═══════════════
 if (demo) seedDemoAlerts();
-renderAlerts(); renderNotif();
+renderAlerts(); renderNotif(); renderPosition();
 updatePrice().then(() => selectPeriod('1D'));
 setInterval(updatePrice, 60e3);
 setInterval(renderStatus, 5e3);
