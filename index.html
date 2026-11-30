@@ -320,6 +320,8 @@
   }
   .btn.btn-new::after { content: ''; position: absolute; inset: -5px; }
   .btn.btn-new:active { background: var(--accent); color: #fff; }
+  #p-out.gain { color: var(--good-text); background: var(--good-soft); border-left-color: var(--good); }
+  #p-out.loss { color: var(--bad-text); background: var(--bad-soft); border-left-color: var(--bad); }
 </style>
 </head>
 <body>
@@ -1265,13 +1267,16 @@ function writeStore(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } 
 const position = readStore('eth_position', { qty: '', avg: '' });
 $('p-qty').value = position.qty; $('p-avg').value = position.avg;
 function renderPosition() {
+  $('p-out').classList.remove('gain', 'loss');
   const raw = $('p-qty').value.trim();
   // quantidade aceita ponto ou vírgula como decimal (ex.: 0.125)
   const q = Number(raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw), m = parseBR($('p-avg').value);
   if (!(q > 0 && m > 0)) { $('p-out').textContent = 'Informe quantidade e preço médio.'; return; }
   if (price == null) { $('p-out').textContent = 'Aguardando o preço…'; return; }
   const gain = (price - m) * q;
-  $('p-out').innerHTML = `Valor atual: <b>${fmtBRL(q * price)}</b><br>${gain >= 0 ? 'Lucro' : 'Prejuízo'}: <b>${fmtBRL(Math.abs(gain))}</b> (${fmtPct((price - m) / m * 100)})`;
+  const cents = Math.round(gain * 100); // evita "lucro" ou "prejuízo" de R$ 0,00
+  if (cents) $('p-out').classList.add(cents > 0 ? 'gain' : 'loss');
+  $('p-out').innerHTML = `${cents < 0 ? 'Prejuízo' : cents > 0 ? 'Lucro' : 'Resultado'}: <b>${fmtBRL(Math.abs(cents) / 100)}</b> (${fmtPct((price - m) / m * 100)})`;
 }
 ['p-qty', 'p-avg'].forEach(id => $(id).addEventListener('input', () => {
   writeStore('eth_position', { qty: $('p-qty').value, avg: $('p-avg').value }); renderPosition();
