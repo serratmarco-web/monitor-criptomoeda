@@ -1,4 +1,4 @@
-const CACHE = 'eth-v4';
+const CACHE = 'eth-v5';
 
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => {

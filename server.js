@@ -108,6 +108,7 @@ app.get('/', (req, res) => res.json({
   subscribers: Object.keys(subscribers).length,
   storage: REDIS_URL ? 'redis' : 'file',
   lastPrice,
+  lastPriceBTC,
   priceSource: lastSource,
   lastCheck: lastCheckAt ? new Date(lastCheckAt).toISOString() : null,
   secondsSinceLastCheck: lastCheckAt ? Math.floor((Date.now() - lastCheckAt) / 1000) : null,
@@ -119,13 +120,13 @@ app.get('/', (req, res) => res.json({
 app.get('/debug/:clientId', (req, res) => {
   const d = subscribers[req.params.clientId];
   if (!d) return res.status(404).json({ error: 'clientId não encontrado — abra o app para registrar', subscribers: Object.keys(subscribers).length });
-  res.json({ lastPrice, alerts: d.alerts, variations: d.variations });
+  res.json({ lastPrice, lastPriceBTC, alerts: d.alerts, variations: d.variations });
 });
 
 // Para um cron externo (cron-job.org) chamar a cada 5 min: acorda o servidor e força a verificação
 app.get('/check', async (req, res) => {
   await checkAndNotify();
-  res.json({ ok: true, lastPrice, priceSource: lastSource, lastError, subscribers: Object.keys(subscribers).length });
+  res.json({ ok: true, lastPrice, lastPriceBTC, priceSource: lastSource, lastError, subscribers: Object.keys(subscribers).length });
 });
 
 app.get('/vapid-public-key', (req, res) => res.json({ key: VAPID_PUBLIC }));
@@ -166,30 +167,51 @@ app.post('/unsubscribe', (req, res) => {
 });
 
 // ── Price Monitor ────────────────────────────────────────────
-let lastPrice   = null;
+let lastPrice   = null; // ETH
+let lastPriceBTC = null;
 let lastSource  = null;
 let lastCheckAt = null;
 let lastError   = null;
 
 // CoinGecko costuma bloquear (429) IPs de servidores na nuvem, como os do Render.
 // Por isso há fontes de reserva: tenta em ordem até uma responder.
+const COINS = {
+  eth: { sym: 'ETH', name: 'Ethereum', id: 'ethereum' },
+  btc: { sym: 'BTC', name: 'Bitcoin',  id: 'bitcoin' }
+};
+const coinOf = x => x.coin || 'eth'; // alertas antigos, sem o campo, são de ETH
+
+async function getJSON(url) {
+  const res = await fetch(url, { headers: { 'User-Agent': 'eth-monitor/1.0', Accept: 'application/json' } });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+// Cada fonte devolve { eth, btc } em BRL
 const PRICE_SOURCES = [
-  ['coingecko',      'https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=brl', d => d?.ethereum?.brl],
-  ['coinbase',       'https://api.coinbase.com/v2/prices/ETH-BRL/spot',                              d => parseFloat(d?.data?.amount)],
-  ['mercadobitcoin', 'https://www.mercadobitcoin.net/api/ETH/ticker/',                                d => parseFloat(d?.ticker?.last)]
+  ['coingecko', async () => {
+    const d = await getJSON('https://api.coingecko.com/api/v3/simple/price?ids=ethereum,bitcoin&vs_currencies=brl');
+    return { eth: d?.ethereum?.brl, btc: d?.bitcoin?.brl };
+  }],
+  ['coinbase', async () => {
+    const [e, b] = await Promise.all(['ETH', 'BTC'].map(s => getJSON(`https://api.coinbase.com/v2/prices/${s}-BRL/spot`)));
+    return { eth: parseFloat(e?.data?.amount), btc: parseFloat(b?.data?.amount) };
+  }],
+  ['mercadobitcoin', async () => {
+    const [e, b] = await Promise.all(['ETH', 'BTC'].map(s => getJSON(`https://www.mercadobitcoin.net/api/${s}/ticker/`)));
+    return { eth: parseFloat(e?.ticker?.last), btc: parseFloat(b?.ticker?.last) };
+  }]
 ];
 
-async function fetchETHPrice() {
+async function fetchPrices() {
   const errors = [];
-  for (const [name, url, pick] of PRICE_SOURCES) {
+  for (const [name, load] of PRICE_SOURCES) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': 'eth-monitor/1.0', Accept: 'application/json' } });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const price = pick(await res.json());
-      if (!price || !isFinite(price)) throw new Error('resposta sem preço');
+      const prices = await load();
+      if (!Object.keys(COINS).every(k => prices[k] && isFinite(prices[k]))) throw new Error('resposta sem preço');
       lastSource = name;
       lastError  = errors.length ? errors.join(' | ') : null;
-      return price;
+      return prices;
     } catch (e) {
       errors.push(`${name}: ${e.message}`);
     }
@@ -219,18 +241,19 @@ async function checkAndNotify() {
   checking = true;
   try {
     lastCheckAt = Date.now();
-    const price = await fetchETHPrice();
-    if (!price) return;
+    const prices = await fetchPrices();
+    if (!prices) return;
 
-    const prev = lastPrice;
-    lastPrice  = price;
-    console.log(`[ETH] R$ ${price.toLocaleString('pt-BR')} [${lastSource}] ${prev ? `(antes: R$ ${prev.toLocaleString('pt-BR')})` : '(primeiro fetch)'}`);
+    lastPrice    = prices.eth;
+    lastPriceBTC = prices.btc;
+    console.log(`[PREÇO] ETH R$ ${prices.eth.toLocaleString('pt-BR')} | BTC R$ ${prices.btc.toLocaleString('pt-BR')} [${lastSource}]`);
 
     for (const [clientId, data] of Object.entries(subscribers)) {
 
       // ── Alertas simples ──────────────────────────────────────
       for (const alert of (data.alerts || [])) {
-        if (alert.triggered) continue;
+        const price = prices[coinOf(alert)], coin = COINS[coinOf(alert)];
+        if (alert.triggered || !price) continue;
 
         const hit =
           (alert.direction === 'above' && price >= alert.price) ||
@@ -240,8 +263,8 @@ async function checkAndNotify() {
 
         const dirLabel = alert.direction === 'above' ? 'acima de' : 'abaixo de';
         const payload  = {
-          title: `🚨 ETH ${alert.direction === 'above' ? '📈' : '📉'} ${alert.name || 'Alerta atingido!'}`,
-          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — ${dirLabel} R$ ${alert.price.toLocaleString('pt-BR')}`,
+          title: `🚨 ${coin.sym} ${alert.direction === 'above' ? '📈' : '📉'} ${alert.name || 'Alerta atingido!'}`,
+          body:  `${coin.name} R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — ${dirLabel} R$ ${alert.price.toLocaleString('pt-BR')}`,
           kind: 'alert', id: alert.id, tag: 'alert-' + alert.id,
           price, alertPrice: alert.price, direction: alert.direction, timestamp: lastCheckAt
         };
@@ -251,7 +274,7 @@ async function checkAndNotify() {
           const extra = { triggeredAt: lastCheckAt, triggeredPrice: price };
           Object.assign(alert, { triggered: true }, extra);
           markTriggered(clientId, 'alerts', alert.id, extra);
-          console.log(`[PUSH] Alerta simples → ${clientId}: ETH R$ ${price}`);
+          console.log(`[PUSH] Alerta simples → ${clientId}: ${coin.sym} R$ ${price}`);
           saveSubscribers();
         } catch (e) {
           console.error(`[PUSH] Falhou (alerta) para ${clientId}:`, e.statusCode, e.body || e.message);
@@ -263,7 +286,8 @@ async function checkAndNotify() {
 
       // ── Variações ────────────────────────────────────────────
       for (const v of (data.variations || [])) {
-        if (v.triggered) continue;
+        const price = prices[coinOf(v)], coin = COINS[coinOf(v)];
+        if (v.triggered || !price) continue;
 
         const low     = v.basePrice - v.amount;
         const high    = v.basePrice + v.amount;
@@ -276,8 +300,8 @@ async function checkAndNotify() {
         const dirIcon = hitUp ? '📈' : '📉';
         const limit   = hitUp ? high : low;
         const payload = {
-          title: `🚨 ETH ${dirIcon} ${v.name || 'Faixa rompida!'}`,
-          body:  `Ethereum R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — saiu ${dir} da faixa (limite: R$ ${limit.toLocaleString('pt-BR')})`,
+          title: `🚨 ${coin.sym} ${dirIcon} ${v.name || 'Faixa rompida!'}`,
+          body:  `${coin.name} R$ ${price.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — saiu ${dir} da faixa (limite: R$ ${limit.toLocaleString('pt-BR')})`,
           kind: 'variation', id: v.id, tag: 'var-' + v.id,
           price, basePrice: v.basePrice, amount: v.amount, direction: hitUp ? 'above' : 'below', timestamp: lastCheckAt
         };
@@ -287,7 +311,7 @@ async function checkAndNotify() {
           const extra = { triggeredAt: lastCheckAt, triggeredDir: hitUp ? 'above' : 'below', triggeredPrice: price };
           Object.assign(v, { triggered: true }, extra);
           markTriggered(clientId, 'variations', v.id, extra);
-          console.log(`[PUSH] Variação → ${clientId}: ETH R$ ${price} rompeu faixa ±${v.amount}`);
+          console.log(`[PUSH] Variação → ${clientId}: ${coin.sym} R$ ${price} rompeu faixa ±${v.amount}`);
           saveSubscribers();
         } catch (e) {
           console.error(`[PUSH] Falhou (variação) para ${clientId}:`, e.statusCode, e.body || e.message);

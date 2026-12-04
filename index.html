@@ -346,6 +346,12 @@
       <button class="btn btn-primary" id="notif-cta-btn">Ativar</button>
     </div>
 
+    <!-- Moeda -->
+    <div class="segmented" role="group" aria-label="Moeda" style="display:flex">
+      <button type="button" data-coin="eth" aria-pressed="true" style="flex:1">ETH</button>
+      <button type="button" data-coin="btc" aria-pressed="false" style="flex:1">BTC</button>
+    </div>
+
     <!-- Hero -->
     <section class="card" aria-labelledby="hero-label">
       <div class="hero-top">
@@ -395,7 +401,7 @@
       </div>
       <div class="chart-x" id="chart-x"></div>
       <div class="chart-legend">
-        <span class="lg"><span class="lg-line"></span>Preço ETH (R$)</span>
+        <span class="lg"><span class="lg-line"></span><span id="lg-price">Preço ETH (R$)</span></span>
         <span class="lg"><span class="lg-dash"></span>Alertas ativos</span>
       </div>
     </section>
@@ -436,7 +442,7 @@
 
       <!-- Preço alvo -->
       <div id="sec-price" class="field">
-        <label for="f-price">Avise quando o ETH chegar a</label>
+        <label for="f-price" id="f-price-label">Avise quando o ETH chegar a</label>
         <div class="input-wrap">
           <span class="input-prefix">R$</span>
           <input class="input has-prefix" id="f-price" inputmode="decimal" autocomplete="off" placeholder="0,00">
@@ -531,7 +537,21 @@ let alerts     = JSON.parse(localStorage.getItem('eth_alerts')     || '[]');
 let variations = JSON.parse(localStorage.getItem('eth_variations') || '[]');
 let price = null, usd = null, change24 = null, updatedAt = null;
 let period = '1D';
-const chartCache = {};  // period -> { data, ts }
+const chartCache = {};  // moeda+periodo -> { data, ts }
+
+// ═══════════════ Moedas ═══════════════
+const COINS = {
+  eth: { sym: 'ETH', name: 'Ethereum', id: 'ethereum', demo: 1,  pos: 'eth_position' },
+  btc: { sym: 'BTC', name: 'Bitcoin',  id: 'bitcoin',  demo: 25, pos: 'eth_position_btc' }
+};
+let coin = 'eth';
+try { if (COINS[localStorage.getItem('eth_coin')]) coin = localStorage.getItem('eth_coin'); } catch {}
+const coinOf = x => x.coin || 'eth';  // alertas antigos, sem o campo, são de ETH
+const quotes = {};                    // moeda -> { brl, usd, ch, ts }
+function useQuote() {
+  const q = quotes[coin];
+  price = q?.brl ?? null; usd = q?.usd ?? null; change24 = q?.ch ?? null; updatedAt = q?.ts ?? null;
+}
 let subscription = null, swRegistration = null;
 
 // ═══════════════ Formatters ═══════════════
@@ -539,7 +559,7 @@ const fmtBRL  = n => 'R$ ' + n.toLocaleString('pt-BR', { minimumFractionDigits: 
 const fmtBRL0 = n => 'R$ ' + n.toLocaleString('pt-BR', { maximumFractionDigits: 0 });
 const fmtUSD  = n => 'US$ ' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtPct  = (n, sign = true) => (sign && n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
-const fmtAxis = n => n >= 1000 ? (n / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : n.toFixed(0);
+const fmtAxis = n => n >= 1000 ? (n / 1000).toLocaleString('pt-BR', { maximumFractionDigits: n >= 100000 ? 0 : 1 }) + ' mil' : n.toFixed(0);
 const fmtDateTime = ts => new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' +
                           new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -608,69 +628,79 @@ const AUTO_DEMO = location.protocol === 'file:';
 let offline = false;
 
 async function fetchLivePrice() {
+  const keys = Object.keys(COINS);
   try {
-    const d = await fetchJSON(`${CG}/simple/price?ids=ethereum&vs_currencies=brl,usd&include_24hr_change=true&include_last_updated_at=true`);
-    return { brl: d.ethereum.brl, usd: d.ethereum.usd, ch: d.ethereum.brl_24h_change, ts: d.ethereum.last_updated_at * 1000 };
+    // uma única chamada traz as duas moedas
+    const d = await fetchJSON(`${CG}/simple/price?ids=${keys.map(k => COINS[k].id).join(',')}&vs_currencies=brl,usd&include_24hr_change=true&include_last_updated_at=true`);
+    return Object.fromEntries(keys.map(k => { const c = d[COINS[k].id];
+      return [k, { brl: c.brl, usd: c.usd, ch: c.brl_24h_change, ts: c.last_updated_at * 1000 }]; }));
   } catch (e) {
     console.warn('CoinGecko indisponível, tentando Coinbase:', e.message);
-    const d = await fetchJSON('https://api.coinbase.com/v2/prices/ETH-BRL/spot');
-    const brl = parseFloat(d.data.amount);
-    return { brl, usd: usd && price ? usd * brl / price : null, ch: change24, ts: Date.now() };
+    return Object.fromEntries(await Promise.all(keys.map(async k => {
+      const d = await fetchJSON(`https://api.coinbase.com/v2/prices/${COINS[k].sym}-BRL/spot`);
+      const brl = parseFloat(d.data.amount), old = quotes[k];
+      return [k, { brl, usd: old?.usd ? old.usd * brl / old.brl : null, ch: old?.ch ?? null, ts: Date.now() }];
+    })));
   }
 }
 
 async function updatePrice() {
   if (!demo) {
     try {
-      const d = await fetchLivePrice();
-      price = d.brl; usd = d.usd; change24 = d.ch; updatedAt = d.ts; offline = false;
+      Object.assign(quotes, await fetchLivePrice());
+      offline = false;
     } catch (e) {
       console.warn('Preço indisponível:', e.message);
-      if (AUTO_DEMO && price == null) enterDemo(); else { offline = true; renderStatus(); }
+      if (AUTO_DEMO && !quotes[coin]) enterDemo(); else { offline = true; renderStatus(); }
     }
   }
   if (demo) {
-    price = DEMO_BASE * (1 + (Math.random() - 0.5) * 0.002);
-    usd = price / 5.49; change24 = 2.37; updatedAt = Date.now();
+    for (const k in COINS) {
+      const brl = DEMO_BASE * COINS[k].demo * (1 + (Math.random() - 0.5) * 0.002);
+      quotes[k] = { brl, usd: brl / 5.49, ch: 2.37, ts: Date.now() };
+    }
   }
+  useQuote();
   if (price == null) return;
   renderHero(); renderAlerts(); drawChart(); renderPosition();
   // histórico: o cache de 5 min em loadPeriod limita as chamadas
   loadPeriod(period).then(() => { renderKPIs(); drawChart(); });
   await waitState();
-  checkAlerts(price);
+  checkAlerts();
 }
 
 // ═══════════════ Chart data ═══════════════
 async function loadPeriod(p) {
-  const cached = chartCache[p];
+  const c = coin, key = c + p;
+  const cached = chartCache[key];
   if (cached && Date.now() - cached.ts < 5 * 60e3) return cached.data;
   let data;
   if (!demo) {
     try {
-      const d = await fetchJSON(`${CG}/coins/ethereum/market_chart?vs_currency=brl&days=${PERIODS[p].days}`);
+      const d = await fetchJSON(`${CG}/coins/${COINS[c].id}/market_chart?vs_currency=brl&days=${PERIODS[p].days}`);
       if (!d.prices?.length) throw new Error('sem dados');
       data = d.prices;
     } catch (e) {
       console.warn('Histórico indisponível:', e.message);
-      if (AUTO_DEMO) enterDemo(); else return chartCache[p]?.data; // mantém o último carregado
+      if (AUTO_DEMO) enterDemo(); else return chartCache[key]?.data; // mantém o último carregado
     }
   }
-  if (demo) data = demoSeries(PERIODS[p].days);
-  chartCache[p] = { data, ts: Date.now() };
+  if (demo) data = demoSeries(PERIODS[p].days).map(([t, v]) => [t, v * COINS[c].demo]);
+  chartCache[key] = { data, ts: Date.now() };
   return data;
 }
 
 async function selectPeriod(p) {
   period = p;
+  const c = coin;
   document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === p));
   const data = await loadPeriod(p);
-  if (p !== period) return; // usuário trocou durante o carregamento
+  if (p !== period || c !== coin) return; // usuário trocou durante o carregamento
   renderKPIs(); drawChart();
 }
 
 function periodStats() {
-  const c = chartCache[period]; if (!c?.data?.length) return null;
+  const c = chartCache[coin + period]; if (!c?.data?.length) return null;
   const d = c.data; let min = Infinity, max = -Infinity, minT, maxT;
   for (const [t, v] of d) { if (v < min) { min = v; minT = t; } if (v > max) { max = v; maxT = t; } }
   const first = d[0][1], last = price ?? d[d.length - 1][1];
@@ -749,7 +779,7 @@ let chart = null;
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 
 function drawChart(hoverIdx = null) {
-  const c = chartCache[period]; if (!c?.data?.length) return;
+  const c = chartCache[coin + period]; if (!c?.data?.length) return;
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
@@ -768,8 +798,8 @@ function drawChart(hoverIdx = null) {
 
   // Linhas de alerta ativas que caem perto da escala (até 60% além dela)
   const lines = [];
-  alerts.filter(a => !a.triggered).forEach(a => lines.push({ v: a.price, lbl: (a.direction === 'above' ? '▲ ' : '▼ ') + fmtAxis(a.price) }));
-  variations.filter(v => !v.triggered).forEach(v => {
+  alerts.filter(a => !a.triggered && coinOf(a) === coin).forEach(a => lines.push({ v: a.price, lbl: (a.direction === 'above' ? '▲ ' : '▼ ') + fmtAxis(a.price) }));
+  variations.filter(v => !v.triggered && coinOf(v) === coin).forEach(v => {
     lines.push({ v: v.basePrice + v.amount, lbl: '↥ ' + fmtAxis(v.basePrice + v.amount) });
     lines.push({ v: v.basePrice - v.amount, lbl: '↧ ' + fmtAxis(v.basePrice - v.amount) });
   });
@@ -937,9 +967,10 @@ function rangeView(v) {
 }
 
 function renderAlerts() {
-  const views = [...alerts.map(alertView), ...variations.map(rangeView)].sort((a, b) => a.sortKey - b.sortKey);
+  const mine = x => coinOf(x) === coin;
+  const views = [...alerts.filter(mine).map(alertView), ...variations.filter(mine).map(rangeView)].sort((a, b) => a.sortKey - b.sortKey);
   document.getElementById('alert-list').innerHTML = views.length ? views.map(v => v.html).join('') :
-    `<div class="empty"><strong>Sem alertas configurados</strong>Crie um alerta de preço alvo ou de oscilação para ser avisado automaticamente.</div>`;
+    `<div class="empty"><strong>Sem alertas de ${COINS[coin].sym}</strong>Crie um alerta de preço alvo ou de oscilação para ser avisado automaticamente.</div>`;
 }
 
 function renderAll() { renderStatus(); renderHero(); renderAlerts(); drawChart(); }
@@ -981,6 +1012,7 @@ function openNew() {
   if (price == null) { toast('Aguarde o preço carregar'); return; }
   $('f-price').value = ''; $('f-amount').value = ''; $('f-name').value = '';
   $('f-base').value = toInputBR(price);
+  $('f-price-label').textContent = `Avise quando o ${COINS[coin].sym} chegar a`;
   setType('price'); updatePreview();
   dlgNew.showModal();
   setTimeout(() => $('f-price').focus(), 50);
@@ -1007,7 +1039,7 @@ function readForm() {
     if (Math.abs(pct) < 0.1) return { error: 'O alvo está praticamente igual ao preço atual. Escolha um valor mais distante.' };
     const up = target > price;
     return { ok: true, name, target, up,
-      text: `Você será avisado quando o ETH <b>${up ? 'subir' : 'cair'} até ${fmtBRL(target)}</b> — ${fmtPct(Math.abs(pct), false)} ${up ? 'acima' : 'abaixo'} do preço atual (${fmtBRL(price)}).` };
+      text: `Você será avisado quando o ${COINS[coin].sym} <b>${up ? 'subir' : 'cair'} até ${fmtBRL(target)}</b> — ${fmtPct(Math.abs(pct), false)} ${up ? 'acima' : 'abaixo'} do preço atual (${fmtBRL(price)}).` };
   }
   const amt = parseBR($('f-amount').value), base = parseBR($('f-base').value);
   if (!(amt > 0) || !(base > 0)) return { error: null };
@@ -1016,7 +1048,7 @@ function readForm() {
   const low = base - amount, high = base + amount;
   if (price <= low || price >= high) return { error: `O preço atual (${fmtBRL0(price)}) já está fora dessa faixa — o alerta dispararia na hora. Ajuste a base ou a variação.` };
   return { ok: true, name, amount, base, pct: form.unit === 'pct' ? amt : null,
-    text: `Um único aviso quando o ETH <b>sair da faixa ${fmtBRL0(low)} – ${fmtBRL0(high)}</b> (${form.unit === 'pct' ? '±' + amt.toLocaleString('pt-BR') + '%' : '±' + fmtBRL0(amount)} em torno de ${fmtBRL0(base)}), para cima ou para baixo.` };
+    text: `Um único aviso quando o ${COINS[coin].sym} <b>sair da faixa ${fmtBRL0(low)} – ${fmtBRL0(high)}</b> (${form.unit === 'pct' ? '±' + amt.toLocaleString('pt-BR') + '%' : '±' + fmtBRL0(amount)} em torno de ${fmtBRL0(base)}), para cima ou para baixo.` };
 }
 
 function updatePreview() {
@@ -1046,9 +1078,9 @@ $('form-new').addEventListener('submit', e => {
   const r = readForm(); if (!r.ok) return;
   const id = Date.now();
   if (form.type === 'price') {
-    alerts.push({ id, price: r.target, direction: r.up ? 'above' : 'below', triggered: false, name: r.name, createdPrice: price });
+    alerts.push({ id, coin, price: r.target, direction: r.up ? 'above' : 'below', triggered: false, name: r.name, createdPrice: price });
   } else {
-    variations.push({ id, amount: r.amount, pct: r.pct, basePrice: r.base, baseId: null, name: r.name,
+    variations.push({ id, coin, amount: r.amount, pct: r.pct, basePrice: r.base, baseId: null, name: r.name,
       triggered: false, triggeredDir: null, triggeredPrice: null, createdPrice: price });
   }
   if (demo && !localStorage.getItem('eth_alerts')) localStorage.setItem('eth_alerts', '[]'); // passa a gravar
@@ -1066,24 +1098,26 @@ function notifyLocal(title, body, tag) {
 }
 const fmtPush = n => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function checkAlerts(p) {
+function checkAlerts() {
   let changed = false;
   alerts.forEach(a => {
-    if (a.triggered) return;
+    const p = quotes[coinOf(a)]?.brl, c = COINS[coinOf(a)];
+    if (a.triggered || p == null) return;
     const hit = (a.direction === 'above' && p >= a.price) || (a.direction === 'below' && p <= a.price);
     if (!hit) return;
     Object.assign(a, { triggered: true, triggeredAt: Date.now(), triggeredPrice: p }); changed = true;
-    notifyLocal(`🚨 ETH ${a.direction === 'above' ? '📈' : '📉'} ${a.name || 'Alerta atingido!'}`,
-      `Ethereum R$ ${fmtPush(p)} — ${a.direction === 'above' ? 'acima de' : 'abaixo de'} R$ ${a.price.toLocaleString('pt-BR')}`, 'alert-' + a.id);
+    notifyLocal(`🚨 ${c.sym} ${a.direction === 'above' ? '📈' : '📉'} ${a.name || 'Alerta atingido!'}`,
+      `${c.name} R$ ${fmtPush(p)} — ${a.direction === 'above' ? 'acima de' : 'abaixo de'} R$ ${a.price.toLocaleString('pt-BR')}`, 'alert-' + a.id);
   });
   variations.forEach(v => {
-    if (v.triggered) return;
+    const p = quotes[coinOf(v)]?.brl, c = COINS[coinOf(v)];
+    if (v.triggered || p == null) return;
     const hi = v.basePrice + v.amount, lo = v.basePrice - v.amount;
     if (p < hi && p > lo) return;
     const up = p >= hi;
     Object.assign(v, { triggered: true, triggeredDir: up ? 'above' : 'below', triggeredPrice: p, triggeredAt: Date.now() }); changed = true;
-    notifyLocal(`🚨 ETH ${up ? '📈' : '📉'} ${v.name || 'Faixa rompida!'}`,
-      `Ethereum R$ ${fmtPush(p)} — saiu ${up ? 'acima' : 'abaixo'} da faixa (limite: R$ ${(up ? hi : lo).toLocaleString('pt-BR')})`, 'var-' + v.id);
+    notifyLocal(`🚨 ${c.sym} ${up ? '📈' : '📉'} ${v.name || 'Faixa rompida!'}`,
+      `${c.name} R$ ${fmtPush(p)} — saiu ${up ? 'acima' : 'abaixo'} da faixa (limite: R$ ${(up ? hi : lo).toLocaleString('pt-BR')})`, 'var-' + v.id);
   });
   if (changed) commit();
 }
@@ -1266,8 +1300,12 @@ $('install-btn').addEventListener('click', () => { deferredPrompt?.prompt(); def
 // ═══════════════ Minha posição ═══════════════
 function readStore(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } }
 function writeStore(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
-const position = readStore('eth_position', { qty: '', avg: '' });
-$('p-qty').value = position.qty; $('p-avg').value = position.avg;
+function loadPosition() {
+  const position = readStore(COINS[coin].pos, { qty: '', avg: '' });
+  $('p-qty').value = position.qty; $('p-avg').value = position.avg;
+  $('p-qty').parentElement.firstChild.textContent = `Quantidade (${COINS[coin].sym})`;
+}
+loadPosition();
 function renderPosition() {
   $('p-out').classList.remove('gain', 'loss');
   const raw = $('p-qty').value.trim();
@@ -1281,7 +1319,7 @@ function renderPosition() {
   $('p-out').innerHTML = `${cents < 0 ? 'Prejuízo' : cents > 0 ? 'Lucro' : 'Resultado'}: <b>${fmtBRL(Math.abs(cents) / 100)}</b> (${fmtPct((price - m) / m * 100)})`;
 }
 ['p-qty', 'p-avg'].forEach(id => $(id).addEventListener('input', () => {
-  writeStore('eth_position', { qty: $('p-qty').value, avg: $('p-avg').value }); renderPosition();
+  writeStore(COINS[coin].pos, { qty: $('p-qty').value, avg: $('p-avg').value }); renderPosition();
 }));
 
 // ═══════════════ Histórico de disparos ═══════════════
@@ -1294,7 +1332,7 @@ function recordHistory() {
     const key = kind + x.id;
     if (!x.triggered || log.some(l => l.key === key)) return;
     log.push({ key, ts: x.triggeredAt || null, price: x.triggeredPrice || null,
-      name: x.name || (kind === 'variation' ? 'Faixa de oscilação' : 'Alerta de preço') });
+      name: COINS[coinOf(x)].sym + ' · ' + (x.name || (kind === 'variation' ? 'Faixa de oscilação' : 'Alerta de preço')) });
     added = true;
   });
   if (added) { log.sort((a, b) => (b.ts || 0) - (a.ts || 0)); log = log.slice(0, 50); writeStore('eth_log', log); }
@@ -1394,7 +1432,34 @@ $('theme-btn').addEventListener('click', () => {
 darkQuery.addEventListener('change', renderTheme); // sem escolha salva, segue o celular
 renderTheme();
 
+// ═══════════════ Troca de moeda ═══════════════
+function renderCoin() {
+  const c = COINS[coin];
+  document.querySelectorAll('[data-coin]').forEach(b => b.setAttribute('aria-pressed', b.dataset.coin === coin));
+  $('hero-label').textContent = `${c.name} · ${c.sym}/BRL`;
+  $('lg-price').textContent = `Preço ${c.sym} (R$)`;
+  canvas.setAttribute('aria-label', `Gráfico do preço do ${c.name} no período`);
+}
+function setCoin(k) {
+  if (k === coin) return;
+  coin = k;
+  try { localStorage.setItem('eth_coin', k); } catch {}
+  useQuote(); renderCoin(); loadPosition();
+  // limpa o que era da outra moeda (animações, gráfico e indicadores)
+  cancelAnimationFrame(raf); shown = goal = null; seen = null; chart = null;
+  tooltip.classList.remove('visible'); dot.style.display = 'none';
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  $('chart-x').innerHTML = '';
+  ['k-change', 'k-min', 'k-max', 'k-amp', 'k-min-h', 'k-max-h'].forEach(id => $(id).textContent = '—');
+  $('k-change').className = 'kpi-value';
+  if (price == null) { $('price').textContent = 'R$ —'; $('price-usd').textContent = 'US$ —'; deltaEl($('delta-24h'), null); }
+  renderHero(); renderAlerts(); renderPosition();
+  selectPeriod(period);
+}
+document.querySelectorAll('[data-coin]').forEach(b => b.addEventListener('click', () => setCoin(b.dataset.coin)));
+
 // ═══════════════ Init ═══════════════
+renderCoin();
 if (demo) seedDemoAlerts();
 renderAlerts(); renderNotif(); renderPosition();
 updatePrice().then(() => selectPeriod('1D'));
