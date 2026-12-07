@@ -104,6 +104,8 @@
     background: var(--surface); display: inline-grid; place-items: center; font-size: 17px; padding: 0 10px;
   }
   .icon-btn.text { font-size: 13px; font-weight: 600; }
+  #pin-period { color: var(--accent); font-weight: 600; }
+  #pin-period[aria-pressed="true"] { color: var(--muted); font-weight: 500; cursor: default; }
 
   /* ── Layout ── */
   .page { max-width: 1120px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
@@ -389,6 +391,7 @@
           <button data-period="1A" aria-pressed="false">1 ano</button>
         </div>
       </div>
+      <button type="button" class="btn btn-ghost" id="pin-period" style="min-height:32px;padding:4px 0;margin:-6px 0 10px;font-size:12.5px"></button>
       <div class="kpis">
         <div class="kpi"><div class="kpi-label">Variação</div><div class="kpi-value" id="k-change">—</div><div class="kpi-hint" id="k-change-h">no período</div></div>
         <div class="kpi"><div class="kpi-label">Mínima</div><div class="kpi-value" id="k-min">—</div><div class="kpi-hint" id="k-min-h">—</div></div>
@@ -509,6 +512,12 @@
       <button class="btn btn-secondary" id="set-test-btn">Enviar</button>
     </div>
     <div class="settings-row">
+      <div class="txt"><div class="t1">Período ao abrir</div><div class="t2">Período do gráfico quando o app é aberto.</div></div>
+      <select class="input" id="set-period" aria-label="Período ao abrir" style="width:auto;min-height:40px;font-size:14px;padding:6px 10px">
+        <option value="1D">24h</option><option value="1S">7 dias</option><option value="1M">30 dias</option><option value="1A">1 ano</option>
+      </select>
+    </div>
+    <div class="settings-row">
       <div class="txt"><div class="t1">Servidor de alertas</div><div class="t2" id="set-server">—</div></div>
     </div>
     <div class="settings-row">
@@ -536,7 +545,9 @@ let demo = new URLSearchParams(location.search).has('demo');
 let alerts     = JSON.parse(localStorage.getItem('eth_alerts')     || '[]');
 let variations = JSON.parse(localStorage.getItem('eth_variations') || '[]');
 let price = null, usd = null, change24 = null, updatedAt = null;
-let period = '1D';
+// Período inicial: o escolhido em Configurações (padrão 24h)
+let period = (() => { try { const s = localStorage.getItem('eth_period'); return ['1D', '1S', '1M', '1A'].includes(s) ? s : '1D'; } catch { return '1D'; } })();
+let defaultPeriod = period;
 const chartCache = {};  // moeda+periodo -> { data, ts }
 // Histórico salvo no aparelho: o app abre já com o gráfico e só busca o trecho que faltou
 try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem('eth_charts') || '{}'))) if (Array.isArray(v?.data) && v.data.length) chartCache[k] = v; } catch {}
@@ -741,6 +752,12 @@ async function loadPeriodNow(p) {
 
 function markPeriod() {
   document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === period));
+  const pin = document.getElementById('pin-period'); // texto que diz o que o toque faz
+  if (pin) {
+    const on = period === defaultPeriod;
+    pin.setAttribute('aria-pressed', on);
+    pin.textContent = on ? `✓ Abre sempre em ${PERIODS[period].label}` : `📌 Abrir sempre em ${PERIODS[period].label}`;
+  }
 }
 let selectTok = 0;
 async function selectPeriod(p) {
@@ -1336,6 +1353,14 @@ $('settings-btn').addEventListener('click', async () => {
       (d.lastError && !d.lastPrice ? ' · erro: ' + d.lastError : '');
   } catch { $('set-server').textContent = 'Indisponível no momento (pode estar iniciando — tente em 1 min)'; }
 });
+$('set-period').value = period;
+function setDefaultPeriod(v) {
+  defaultPeriod = v; $('set-period').value = v; markPeriod();
+  try { localStorage.setItem('eth_period', v); } catch {}
+  toast('Ao abrir, o gráfico começa em ' + PERIODS[v].label);
+}
+$('set-period').addEventListener('change', e => setDefaultPeriod(e.target.value));
+$('pin-period').addEventListener('click', () => setDefaultPeriod(period));
 $('set-copy').addEventListener('click', () => navigator.clipboard?.writeText(CLIENT_ID).then(() => toast('ID copiado')));
 $('set-test-btn').addEventListener('click', async () => {
   if (demo) { $('set-test').textContent = 'Indisponível no modo demonstração.'; return; }
@@ -1523,7 +1548,7 @@ function setCoin(k) {
 document.querySelectorAll('[data-coin]').forEach(b => b.addEventListener('click', () => setCoin(b.dataset.coin)));
 
 // ═══════════════ Init ═══════════════
-renderCoin();
+renderCoin(); markPeriod();
 if (demo) seedDemoAlerts();
 renderAlerts(); renderNotif(); renderPosition();
 updatePrice().then(() => selectPeriod(period));
