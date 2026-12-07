@@ -692,6 +692,15 @@ async function loadIncremental(c, p, cached) {
     return cached.data;
   }
 }
+// Fonte de reserva do histórico (mesmo espaçamento do CoinGecko): usada quando ele recusa a chamada
+const BIN = { '1D': ['5m', 288], '1S': ['1h', 168], '1M': ['1h', 720], '1A': ['1d', 365] };
+async function binanceHistory(c, p) {
+  const [iv, limit] = BIN[p];
+  const d = await fetchJSON(`https://api.binance.com/api/v3/klines?symbol=${COINS[c].sym}BRL&interval=${iv}&limit=${limit}`);
+  const out = d.map(k => [k[0], parseFloat(k[4])]).filter(x => x[1] > 0); // [abertura, fechamento]
+  if (!out.length) throw new Error('sem dados');
+  return out;
+}
 // Uma única busca por moeda+período em andamento (evita chamadas duplicadas e o limite 429 do CoinGecko)
 const inflight = {};
 function loadPeriod(p) {
@@ -716,8 +725,12 @@ async function loadPeriodNow(p) {
       data = (d.prices || []).filter(x => x[1] > 0); // ignora pontos nulos
       if (!data.length) throw new Error('sem dados');
     } catch (e) {
-      console.warn('Histórico indisponível:', e.message);
-      if (AUTO_DEMO) enterDemo(); else return chartCache[key]?.data; // mantém o último carregado
+      console.warn('CoinGecko sem histórico, tentando Binance:', e.message);
+      try { data = await binanceHistory(c, p); }
+      catch (e2) {
+        console.warn('Histórico indisponível:', e2.message);
+        if (AUTO_DEMO) enterDemo(); else return chartCache[key]?.data; // mantém o último carregado
+      }
     }
   }
   if (demo) data = demoSeries(PERIODS[p].days).map(([t, v]) => [t, v * COINS[c].demo]);
