@@ -670,7 +670,13 @@ async function updatePrice() {
 }
 
 // ═══════════════ Chart data ═══════════════
-async function loadPeriod(p) {
+// Uma única busca por moeda+período em andamento (evita chamadas duplicadas e o limite 429 do CoinGecko)
+const inflight = {};
+function loadPeriod(p) {
+  const key = coin + p;
+  return inflight[key] ??= loadPeriodNow(p).finally(() => { delete inflight[key]; });
+}
+async function loadPeriodNow(p) {
   const c = coin, key = c + p;
   const cached = chartCache[key];
   if (cached && Date.now() - cached.ts < 5 * 60e3) return cached.data;
@@ -678,8 +684,8 @@ async function loadPeriod(p) {
   if (!demo) {
     try {
       const d = await fetchJSON(`${CG}/coins/${COINS[c].id}/market_chart?vs_currency=brl&days=${PERIODS[p].days}`);
-      if (!d.prices?.length) throw new Error('sem dados');
-      data = d.prices;
+      data = (d.prices || []).filter(x => x[1] > 0); // ignora pontos nulos
+      if (!data.length) throw new Error('sem dados');
     } catch (e) {
       console.warn('Histórico indisponível:', e.message);
       if (AUTO_DEMO) enterDemo(); else return chartCache[key]?.data; // mantém o último carregado
@@ -690,13 +696,28 @@ async function loadPeriod(p) {
   return data;
 }
 
+function markPeriod() {
+  document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === period));
+}
+let selectTok = 0;
 async function selectPeriod(p) {
-  period = p;
-  const c = coin;
-  document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', b.dataset.period === p));
-  const data = await loadPeriod(p);
-  if (p !== period || c !== coin) return; // usuário trocou durante o carregamento
-  renderKPIs(); drawChart();
+  const prev = period, c = coin, tok = ++selectTok;
+  period = p; markPeriod();
+  if (!chartCache[c + p]) canvas.style.opacity = '.45'; // carregando: o gráfico na tela ainda é o anterior
+  try {
+    const data = await loadPeriod(p);
+    if (p !== period || c !== coin) return; // usuário trocou durante o carregamento
+    if (!data?.length) {
+      // falhou (ex.: limite do CoinGecko) e não há cache: volta a um período que tem dados
+      const back = [prev, ...Object.keys(PERIODS)].find(x => chartCache[c + x]?.data?.length);
+      if (back) { period = back; markPeriod(); renderKPIs(); drawChart(); }
+      toast('Histórico indisponível agora. Tente de novo em instantes.');
+      return;
+    }
+    renderKPIs(); drawChart();
+  } finally {
+    if (tok === selectTok) canvas.style.opacity = '';
+  }
 }
 
 function periodStats() {
@@ -1462,7 +1483,7 @@ document.querySelectorAll('[data-coin]').forEach(b => b.addEventListener('click'
 renderCoin();
 if (demo) seedDemoAlerts();
 renderAlerts(); renderNotif(); renderPosition();
-updatePrice().then(() => selectPeriod('1D'));
+updatePrice().then(() => selectPeriod(period));
 setInterval(updatePrice, 60e3);
 setInterval(renderStatus, 5e3);
 </script>
