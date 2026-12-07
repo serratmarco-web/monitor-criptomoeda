@@ -538,6 +538,9 @@ let variations = JSON.parse(localStorage.getItem('eth_variations') || '[]');
 let price = null, usd = null, change24 = null, updatedAt = null;
 let period = '1D';
 const chartCache = {};  // moeda+periodo -> { data, ts }
+// Histórico salvo no aparelho: o app abre já com o gráfico e só busca o trecho que faltou
+try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem('eth_charts') || '{}'))) if (Array.isArray(v?.data) && v.data.length) chartCache[k] = v; } catch {}
+function saveCharts() { if (!demo) { try { localStorage.setItem('eth_charts', JSON.stringify(chartCache)); } catch {} } }
 
 // ═══════════════ Moedas ═══════════════
 const COINS = {
@@ -670,6 +673,25 @@ async function updatePrice() {
 }
 
 // ═══════════════ Chart data ═══════════════
+// Espaçamento dos pontos do CoinGecko por período (5 min, 1 h, 1 h, 1 dia)
+const STEP = { '1D': 5 * 60e3, '1S': 36e5, '1M': 36e5, '1A': 864e5 };
+// Completa o histórico salvo com o que veio depois do último ponto. null = refazer a busca completa
+async function loadIncremental(c, p, cached) {
+  const now = Date.now(), span = PERIODS[p].days * 864e5, win = now - span, d0 = cached.data;
+  const last = d0[d0.length - 1][0];
+  if (d0[0][0] > win + STEP[p] * 3 || now - last > span * 0.5) return null; // não cobre a janela ou lacuna grande
+  try {
+    const r = await fetchJSON(`${CG}/coins/${COINS[c].id}/market_chart/range?vs_currency=brl&from=${Math.floor(last / 1000)}&to=${Math.ceil(now / 1000)}`);
+    const out = d0.filter(x => x[0] >= win); // a janela anda: descarta o que saiu dela
+    for (const x of r.prices || [])
+      if (x[1] > 0 && x[0] - out[out.length - 1][0] >= STEP[p] * 0.9) out.push(x); // mantém o espaçamento regular
+    return out;
+  } catch (e) {
+    console.warn('Complemento indisponível, usando o salvo:', e.message);
+    cached.ts = now - 4 * 60e3; // tenta de novo em ~1 min
+    return cached.data;
+  }
+}
 // Uma única busca por moeda+período em andamento (evita chamadas duplicadas e o limite 429 do CoinGecko)
 const inflight = {};
 function loadPeriod(p) {
@@ -680,6 +702,13 @@ async function loadPeriodNow(p) {
   const c = coin, key = c + p;
   const cached = chartCache[key];
   if (cached && Date.now() - cached.ts < 5 * 60e3) return cached.data;
+  if (cached && !demo) { // já há histórico salvo: busca só o que faltou
+    const inc = await loadIncremental(c, p, cached);
+    if (inc) {
+      if (inc !== cached.data) { chartCache[key] = { data: inc, ts: Date.now() }; saveCharts(); }
+      return inc;
+    }
+  }
   let data;
   if (!demo) {
     try {
@@ -693,6 +722,7 @@ async function loadPeriodNow(p) {
   }
   if (demo) data = demoSeries(PERIODS[p].days).map(([t, v]) => [t, v * COINS[c].demo]);
   chartCache[key] = { data, ts: Date.now() };
+  saveCharts();
   return data;
 }
 
